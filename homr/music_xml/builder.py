@@ -5,6 +5,7 @@ from collections.abc import Callable
 from fractions import Fraction
 
 from homr import constants
+from homr.duplet_restoration import restore_duplets
 from homr.music_xml import mapping
 from homr.music_xml import model as m
 from homr.music_xml.tokens import (
@@ -87,6 +88,9 @@ class PartBuilder:
         else:
             inherited_time = None
         self.inherited_time = inherited_time
+        if self._restore_duplets():
+            self.groups = group_into_chords(voice)
+            self.division = division_and_measure_lengths(self.groups)[0]
         self.beats = 4 * constants.duration_of_quarter
         self.time_signature_no = 0
         self.volta_number = 1
@@ -112,6 +116,32 @@ class PartBuilder:
             "marking": self.on_marking,
             "unsupported": lambda group, _: eprint("Symbol isn't supported yet ", group.symbols[0]),
         }
+
+    def _restore_duplets(self) -> bool:
+        """Finds the duplets of every measure, in the meter which is in force there."""
+        beats, beat_type = time_signature_of(
+            "timeSignature/" + (self.inherited_time[1] if self.inherited_time else "4"),
+            self.nominator,
+        )
+        time_signature_no = 0
+        found = False
+        measure: list[SymbolChord] = []
+        is_first = self.inherited_time is None
+        for group in self.groups:
+            if group.rhythm.startswith("timeSignature"):
+                nominator = self.nominators[min(time_signature_no, len(self.nominators) - 1)]
+                time_signature_no += 1
+                beats, beat_type = time_signature_of(group.rhythm, nominator)
+            elif group.is_barline():
+                # The first measure of a piece can be a pickup, which the last one or one
+                # before a repeat makes up for
+                ends_section = is_first or "repeat" in group.rhythm or "bold" in group.rhythm
+                found |= restore_duplets(measure, beats, beat_type, ends_section)
+                is_first = is_first and not measure
+                measure = []
+            elif group.is_notes():
+                measure.append(group)
+        return restore_duplets(measure, beats, beat_type) or found
 
     def build(self) -> list[m.Measure]:
         for index, group in enumerate(self.groups):

@@ -464,6 +464,14 @@ class EncodedSymbol:
         self.image_coordinates: tuple[float, float] | None = None
         self._duration: SymbolDuration | None = None
 
+    def make_duplet(self) -> None:
+        """
+        Plays the note as one of two in the time of three. There is no rhythm token for
+        this, so the token stays that of the plain note.
+        """
+        plain = self.get_duration()
+        self._duration = SymbolDuration(plain.base_duration, plain.dots, 2, 3, plain.kern)
+
     def is_tuplet(self) -> bool:
         no_tuplet = self.remove_tuplet()
         return no_tuplet.rhythm != self.rhythm

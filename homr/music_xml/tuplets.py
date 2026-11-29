@@ -51,11 +51,21 @@ def _mark_run(run: _Run) -> None:
     leaves notes over, e.g. if the tuplet starts with a rest in another voice, a tuplet
     ends where it reaches the beat grid instead. Notes left over form an incomplete tuplet.
     """
+    time_modification = run[0][0][0].time_modification
+    if time_modification is not None and time_modification[0] == 2:  # noqa: PLR2004
+        # Every duplet note lasts a dotted value, so each ends on the beat grid by itself
+        pairs = [(first, first + 1) for first in range(0, len(run) - 1, 2)]
+        _mark(run, pairs)
+        return
     by_length = _split(run, lambda start, total, end: total)
     by_grid = _split(run, lambda start, total, end: end)
     tuplets, left_over = by_length if len(by_length[1]) <= len(by_grid[1]) else by_grid
     if left_over:
         tuplets.append((left_over[0], left_over[-1]))
+    _mark(run, tuplets)
+
+
+def _mark(run: _Run, tuplets: list[tuple[int, int]]) -> None:
     for first, last in tuplets:
         for note in run[first][0]:
             note.tuplets.append("start")
