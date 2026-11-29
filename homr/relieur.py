@@ -66,6 +66,83 @@ def update_attributes_in_force(part_attributes: dict, measure) -> None:  # type:
             part_attributes["Clef"] = clef_attributes(clef)
 
 
+def _notes_at_edge(measure, at_end: bool) -> list[tuple[tuple, ET.Element]]:  # type: ignore
+    """The notes which end (start) with the measure, each with its staff and pitch."""
+    position = last_onset = end = 0
+    found = []
+    for item in measure:
+        duration = int(item.findtext("duration", "0"))
+        if item.tag == "backup":
+            position -= duration
+        elif item.tag == "forward":
+            position += duration
+        elif item.tag == "note" and item.find("grace") is None:
+            if item.find("chord") is None:
+                last_onset = position
+                position += duration
+            pitch = item.find("pitch")
+            if pitch is not None:
+                key = (
+                    item.findtext("staff", "1"),
+                    *(pitch.findtext(tag, "") for tag in ("step", "alter", "octave")),
+                )
+                found.append((last_onset, last_onset + duration, key, item))
+        end = max(end, position)
+    return [
+        (key, note)
+        for onset, offset, key, note in found
+        if (offset == end if at_end else onset == 0)
+    ]
+
+
+def _slur_of(note, slur_type: str):  # type: ignore
+    for notations in get_children_of_type(note, "notations"):
+        for slur in get_children_of_type(notations, "slur"):
+            if slur.get("type") == slur_type:
+                return notations, slur
+    return None
+
+
+def _slur_to_tie(note, found, tie_type: str) -> None:  # type: ignore
+    notations, slur = found
+    notations.remove(slur)
+    notations.insert(0, ET.Element("tied", type=tie_type))
+    # The order of the schema: a tie follows the duration and any earlier tie
+    index = max(i for i, child in enumerate(note) if child.tag in ("duration", "tie"))
+    note.insert(index + 1, ET.Element("tie", type=tie_type))
+
+
+def tie_across_pages(last_measure, first_measure) -> None:  # type: ignore
+    """
+    The model reads ties as slurs, and each page turns its own into ties. A tie into the
+    next page is left as a slur which starts on one page and stops on the other.
+    """
+    if last_measure is None:
+        return
+    starts = _notes_at_edge(last_measure, at_end=True)
+    for key, stop_note in _notes_at_edge(first_measure, at_end=False):
+        stop = _slur_of(stop_note, "stop")
+        if stop is None:
+            continue
+        for start_key, start_note in starts:
+            start = _slur_of(start_note, "start")
+            if start_key == key and start is not None:
+                _slur_to_tie(start_note, start, "start")
+                _slur_to_tie(stop_note, stop, "stop")
+                break
+
+
+def _parse(path: str) -> ET.Element:
+    """Keeps the comments, which hold the positions of the notes on their page."""
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))  # noqa: S314
+    return ET.parse(path, parser=parser).getroot()  # noqa: S314
+
+
+def _mark_page(measure, page: int) -> None:  # type: ignore
+    """The positions start over on each page, so its first measures say which one it is."""
+    measure.insert(0, ET.Comment(f" page: {page} "))
+
+
 def process_concat(
     concat: list[str],
     debug=False,
@@ -77,7 +154,10 @@ def process_concat(
     # Main file is the first of the list
     main_file = sorted_list[0]
     eprint(f"Starting with {main_file}")
-    m = ET.parse(main_file).getroot()  # noqa: S314
+    m = _parse(main_file)
+    for part in get_children_of_type(m, "part"):
+        for measure in get_children_of_type(part, "measure")[:1]:
+            _mark_page(measure, 0)
     # look for the last key and last divisions
     last_parts_attributes = []
     part1 = None  # Initialize part1 to avoid UnboundLocalError
@@ -86,11 +166,11 @@ def process_concat(
         for measure in get_children_of_type(part1, "measure"):
             update_attributes_in_force(part_attributes, measure)
         last_parts_attributes.append(part_attributes)
-    for f in sorted_list[1:]:
+    for page, f in enumerate(sorted_list[1:], start=1):
         # new file to add
         if debug:
             eprint(f"Processing {f}")
-        b = ET.parse(f).getroot()  # noqa: S314
+        b = _parse(f)
         ip = 0
         for part1 in get_children_of_type(m, "part"):
             # each part from the main score
@@ -105,6 +185,9 @@ def process_concat(
                     for measure in get_children_of_type(part, "measure"):
                         new_number = str(int(measure.get("number")) + current_len)
                         if int(measure.get("number")) == 1:
+                            measures = get_children_of_type(part1, "measure")
+                            tie_across_pages(measures[-1] if measures else None, measure)
+                            _mark_page(measure, page)
                             in_force = last_parts_attributes[ib]
                             for attrib in get_children_of_type(measure, "attributes"):
                                 for div in get_children_of_type(attrib, "divisions"):

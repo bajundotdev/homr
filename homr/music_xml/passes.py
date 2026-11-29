@@ -62,6 +62,47 @@ def convert_ties(part: m.Part) -> None:
             previous[key] = event
             if before is not None:
                 _tie_event(before, event)
+    _tie_across_voices(part)
+
+
+def _tie_across_voices(part: m.Part) -> None:
+    """
+    A note can be tied to one which the model puts in another voice of its staff, e.g.
+    where a chord splits into two voices. It must follow directly, in this or the next
+    measure, as without a common voice nothing else tells that they belong together.
+    """
+    previous: list[m.Note] = []
+    previous_end = 0
+    for measure in part.measures:
+        notes = [n for n in measure.notes() if n.pitch is not None and not n.is_grace]
+        end = measure.end()
+        for start_note, offset in [
+            *((n, previous_end) for n in previous),
+            *((n, 0) for n in notes),
+        ]:
+            begin = _slur(start_note, "start")
+            if begin is None or start_note.pitch is None:
+                continue
+            for stop_note in notes:
+                stop = _slur(stop_note, "stop")
+                if (
+                    stop is not None
+                    and stop_note is not start_note
+                    and stop_note.staff == start_note.staff
+                    and stop_note.pitch is not None
+                    and stop_note.pitch.key() == start_note.pitch.key()
+                    and stop_note.start == start_note.end - offset
+                ):
+                    _tie(start_note, begin, stop_note, stop)
+                    break
+        previous, previous_end = notes, end
+
+
+def _tie(start_note: m.Note, begin: m.Slur, stop_note: m.Note, end: m.Slur) -> None:
+    start_note.slurs.remove(begin)
+    stop_note.slurs.remove(end)
+    start_note.ties.insert(0, "start")
+    stop_note.ties.insert(0, "stop")
 
 
 def _slur(note: m.Note, slur_type: str) -> m.Slur | None:
@@ -84,10 +125,7 @@ def _tie_event(before: list[m.Note], after: list[m.Note]) -> None:
             end = _slur(stop_note, "stop")
             if end is None:
                 continue
-            start_note.slurs.remove(begin)
-            stop_note.slurs.remove(end)
-            start_note.ties.insert(0, "start")
-            stop_note.ties.insert(0, "stop")
+            _tie(start_note, begin, stop_note, end)
             is_tied = True
             break
     if is_tied and len(before) > 1 and len(after) > 1:
