@@ -24,6 +24,7 @@ from homr.bounding_boxes import (
     create_bounding_ellipses,
     create_rotated_bounding_boxes,
 )
+from homr.clef_lines import add_clefs_to_staffs
 from homr.debug import Debug
 from homr.model import InputPredictions, MultiStaff, Note, Staff
 from homr.music_xml_generator import (
@@ -360,6 +361,7 @@ def detect_single_staffs(image_path: str, config: ProcessingConfig) -> SingleSta
 
     debug.write_bounding_boxes_alternating_colors("staffs", staffs)
     add_bar_lines_to_staffs(staffs, bar_line_boxes)
+    add_clefs_to_staffs(staffs, predictions.clefs_keys)
 
     notes = add_notes_to_staffs(
         staffs, noteheads_with_stems, predictions.symbols, predictions.notehead

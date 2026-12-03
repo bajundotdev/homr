@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from homr import constants
+from homr.clef_lines import c_clef_line, fix_c_clef
 from homr.debug import Debug
 from homr.image_utils import crop_image_and_return_new_top
 from homr.model import MultiStaff, Staff
@@ -251,6 +252,8 @@ def parse_staff_image(
     eprint("Running TrOmr inference on staff image", index)
     result = parse_staff_tromr(staff_image=staff_image, staff=transformed_staff, config=config)
     result = read_numbers(staff_image, result, transformed_staff)
+    if (line := c_clef_line(staff)) is not None:
+        result = fix_c_clef(result, line)
     for symbol in result:
         center = _get_symbol_center(symbol)
         if center is not None:
