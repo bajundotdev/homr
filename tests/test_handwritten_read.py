@@ -139,6 +139,42 @@ class TestHandwrittenRead(unittest.TestCase):
         with open(os.path.join(self.folder.name, "one.staves.json"), encoding="utf-8") as f:
             return json.load(f)
 
+    def _scale(self, name: str, stems: bool) -> str:
+        page = np.full((500, 1400), 255, np.uint8)
+        lines = draw_hand_staff(
+            page, 180, 60, 1340, UNIT, wobble=1, slope=0, rng=np.random.default_rng(8)
+        )
+        for k in range(8):  # C4 (first ledger line below) up to C5, a step at a time
+            x = 260 + 130 * k
+            bottom = lines(x)[4]
+            y = int(bottom + UNIT - k * UNIT / 2)
+            cv2.ellipse(page, (x, y), (UNIT * 6 // 10, UNIT // 2), -20, 0, 360, 0, -1)
+            if stems:
+                cv2.line(page, (x + UNIT // 2, y), (x + UNIT // 2, y - 3 * UNIT), 0, 3)
+            if k == 0:
+                cv2.line(page, (x - UNIT, y), (x + UNIT, y), 0, 3)
+        return self._save(name, page)
+
+    @unittest.skipUnless(WEIGHTS, "the transformer weights are not downloaded")
+    def test_stemless_scale_is_marked(self) -> None:
+        path = self._scale("bare.png", stems=False)
+        result = _cli(path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(os.path.join(self.folder.name, "bare.musicxml"), encoding="utf-8") as f:
+            xml = f.read()
+        self.assertGreaterEqual(xml.count("<!-- stem: none -->"), 6)
+        self.assertGreaterEqual(xml.count("<!-- confidence:"), 6)
+
+    @unittest.skipUnless(WEIGHTS, "the transformer weights are not downloaded")
+    def test_stemmed_scale_is_not_marked(self) -> None:
+        path = self._scale("stemmed.png", stems=True)
+        result = _cli(path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(os.path.join(self.folder.name, "stemmed.musicxml"), encoding="utf-8") as f:
+            xml = f.read()
+        self.assertEqual(xml.count("<!-- stem: none -->"), 0)
+        self.assertGreaterEqual(xml.count("<!-- confidence:"), 6)
+
     @unittest.skipUnless(WEIGHTS, "the transformer weights are not downloaded")
     def test_a_drawn_scale_becomes_musicxml(self) -> None:
         import music21  # noqa: PLC0415

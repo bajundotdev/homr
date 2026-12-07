@@ -6,6 +6,7 @@ from fractions import Fraction
 
 from homr import constants
 from homr.duplet_restoration import restore_duplets
+from homr.handwritten.stems import is_slip, note_kind
 from homr.music_xml import mapping
 from homr.music_xml import model as m
 from homr.music_xml.tokens import (
@@ -157,8 +158,9 @@ class PartBuilder:
             if self.inherited_time is not None:
                 measures[0].items.append(m.Time(*self.inherited_time))
             else:
+                # Inferred from the first measure's length, not read: a guess
                 beats, beat_type = time_signature_of("timeSignature/4", self.leading_length)
-                measures[0].items.append(m.Time(str(beats), str(beat_type)))
+                measures[0].items.append(m.Time(str(beats), str(beat_type), confidence=0.0))
         return measures
 
     def close_measure(self) -> None:
@@ -223,7 +225,11 @@ class PartBuilder:
         self.time_signature_no += 1
         self.beats, denominator = time_signature_of(group.symbols[0].rhythm, self.nominator)
         self.nominator = Fraction(self.beats, denominator)
-        self.measure.items.append(m.Time(str(self.beats), str(denominator), self.time))
+        self.measure.items.append(
+            m.Time(
+                str(self.beats), str(denominator), self.time, confidence=group.symbols[0].confidence
+            )
+        )
 
     def on_barline(self, group: SymbolChord, _: int) -> None:
         """
@@ -344,6 +350,8 @@ class PartBuilder:
             rests = [n for n in symbols if n.pitch in (empty, nonote)]
             for i, note in enumerate(notes):
                 result.append(self.note(note, layer, i > 0, start))
+                if i > 0:  # a chord has the stem of its first note
+                    result[-1].stem_missing = result[-i - 1].stem_missing
             # A grace note without pitch would be a rest which takes no time.
             # The dataset has a few groups with several rests, take the first.
             if rests and layer_duration > 0:
@@ -380,6 +388,8 @@ class PartBuilder:
         note.dots = duration.dots
         if duration.actual_notes != duration.normal_notes:
             note.time_modification = (duration.actual_notes, duration.normal_notes)
+        note.confidence = symbol.confidence
+        note.stem_missing = is_slip(symbol.stem, bool(symbol.filled), note_kind(symbol.rhythm))
         slurs, beam = split_slur_and_beam(symbol.slur)
         if beam in mapping.BEAMS and note.pitch is not None:
             note.beam_state = mapping.BEAMS[beam]  # completed by passes.convert_beams

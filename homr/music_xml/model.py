@@ -56,6 +56,8 @@ class Note:
     ornaments: list[tuple[str, dict[str, str], str | None]] = field(default_factory=list)
     slurs: list[Slur] = field(default_factory=list)
     image_position: tuple[int, int] | None = None
+    confidence: float | None = None  # how sure the reader was, 0 to 1
+    stem_missing: bool = False  # drawn without a stem, but should have one
     start: int = 0  # in divisions from the start of the measure
 
     @property
@@ -93,6 +95,7 @@ class Time:
     beats: str
     beat_type: str
     time: int = 0
+    confidence: float | None = None  # of the token, not of the top number
 
 
 @dataclass

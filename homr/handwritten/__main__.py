@@ -44,7 +44,7 @@ def main() -> int:
             download_weights(False, use_gpu, coreml_encoder=False)
         config = ProcessingConfig(False, False, False, False, -1, use_gpu, False, False, False)
         page = read_handwritten(args.image, config, args.reader)
-        write_page(page, parts_of_page(page.systems), XmlGeneratorArguments())
+        write_page(page, parts_of_page(page.systems), XmlGeneratorArguments(confidence=True))
     except (NoStaffFound, NoReaderFound) as error:
         eprint(str(error))
         return 2

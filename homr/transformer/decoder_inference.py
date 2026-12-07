@@ -6,7 +6,7 @@ import onnxruntime as ort
 from homr.onnx_providers import gpu_providers
 from homr.simple_logging import eprint
 from homr.transformer.configs import Config
-from homr.transformer.vocabulary import EncodedSymbol
+from homr.transformer.vocabulary import EncodedSymbol, empty, nonote
 from homr.type_definitions import NDArray
 
 
@@ -116,12 +116,19 @@ class ScoreDecoder:
             slursp = outputs[5].numpy()
             attention = outputs[6].numpy()
 
-            rhythm_sample = np.array([[rhythmsp[:, -1, :].argmax()]])
-            pitch_sample = np.array([[pitchsp[:, -1, :].argmax()]])
-            lift_sample = np.array([[liftsp[:, -1, :].argmax()]])
-            articulation_sample = np.array([[articulationsp[:, -1, :].argmax()]])
-            slur_sample = np.array([[slursp[:, -1, :].argmax()]])
-            position_sample = np.array([[positionsp[:, -1, :].argmax()]])
+            rhythm_index, rhythm_probability = pick(rhythmsp)
+            pitch_index, pitch_probability = pick(pitchsp)
+            lift_index, _ = pick(liftsp)
+            articulation_index, _ = pick(articulationsp)
+            slur_index, _ = pick(slursp)
+            position_index, _ = pick(positionsp)
+
+            rhythm_sample = np.array([[rhythm_index]])
+            pitch_sample = np.array([[pitch_index]])
+            lift_sample = np.array([[lift_index]])
+            articulation_sample = np.array([[articulation_index]])
+            slur_sample = np.array([[slur_index]])
+            position_sample = np.array([[position_index]])
 
             lift_token = detokenize(lift_sample, self.inv_lift_vocab)
             pitch_token = detokenize(pitch_sample, self.inv_pitch_vocab)
@@ -141,6 +148,12 @@ class ScoreDecoder:
                 slur=slur_token[0],
                 position=position_token[0],
                 coordinates=attention,
+            )
+            # A note is as sure as its least sure part, anything else as its rhythm
+            symbol.confidence = (
+                min(rhythm_probability, pitch_probability)
+                if symbol.pitch not in (nonote, empty)
+                else rhythm_probability
             )
             symbols.append(symbol)
 
@@ -178,6 +191,17 @@ class ScoreDecoder:
             input_names.append(f"cache_in{i}")
             output_names.append(f"cache_out{i}")
         return cache, input_names, output_names
+
+
+def pick(scores: NDArray) -> tuple[int, float]:
+    """
+    The best class over the last axis of scores[:, -1, :], and its probability after a
+    softmax. The decoder outputs logits.
+    """
+    last = scores[:, -1, :].astype(np.float64)
+    index = int(last.argmax())
+    exp = np.exp(last - last.max())
+    return index, float(exp.flat[index] / exp.sum())
 
 
 def detokenize(tokens: NDArray, vocab: dict[int, str]) -> list[str]:

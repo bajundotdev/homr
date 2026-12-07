@@ -13,10 +13,10 @@ def _sub(parent: ET.Element, tag: str, text: object = None, **attrib: str) -> ET
     return element
 
 
-def write_part(part: m.Part) -> ET.Element:
+def write_part(part: m.Part, confidence: bool = False) -> ET.Element:
     xml = ET.Element("part", id=part.id)
     for number, measure in enumerate(part.measures):
-        writer = _MeasureWriter(_sub(xml, "measure", number=str(measure.number)))
+        writer = _MeasureWriter(_sub(xml, "measure", number=str(measure.number)), confidence)
         if number == 0:
             writer.header = (part.divisions, part.has_two_staves)
         writer.write(measure)
@@ -31,8 +31,9 @@ class _MeasureWriter:
     the first voice of their staff.
     """
 
-    def __init__(self, xml: ET.Element) -> None:
+    def __init__(self, xml: ET.Element, confidence: bool = False) -> None:
         self.xml = xml
+        self.confidence = confidence
         self.cursor = 0
         self.header: tuple[int, bool] | None = None  # divisions and two staves
 
@@ -63,7 +64,7 @@ class _MeasureWriter:
             if not item.is_chord:
                 self.move_to(item.start)
                 self.cursor = item.end
-            _note(self.xml, item)
+            _note(self.xml, item, self.confidence)
             return
         self.move_to(item.time)
         if isinstance(item, m.Dynamics):
@@ -73,7 +74,7 @@ class _MeasureWriter:
         elif isinstance(item, m.Metronome):
             _metronome(self.xml, item)
         else:
-            _attributes(self.xml, items, self.header)  # type: ignore[arg-type]
+            _attributes(self.xml, items, self.header, self.confidence)  # type: ignore[arg-type]
             self.header = None
 
     def move_to(self, time: int) -> None:
@@ -114,7 +115,7 @@ def _order(item: m.Item) -> tuple[int, int]:
     return (item.start, 1) if isinstance(item, m.Note) else (item.time, 0)
 
 
-def _note(parent: ET.Element, note: m.Note) -> None:  # noqa: C901
+def _note(parent: ET.Element, note: m.Note, confidence: bool = False) -> None:  # noqa: C901
     xml = _sub(parent, "note")
     if note.is_grace:
         _sub(xml, "grace")
@@ -152,6 +153,10 @@ def _note(parent: ET.Element, note: m.Note) -> None:  # noqa: C901
     if note.image_position is not None:
         x, y = note.image_position
         xml.append(ET.Comment(f" imgpos: {x}, {y} "))
+    if confidence and note.confidence is not None:
+        xml.append(ET.Comment(f" confidence: {note.confidence:.2f} "))
+    if confidence and note.stem_missing:
+        xml.append(ET.Comment(" stem: none "))
 
 
 def _notations(note_xml: ET.Element, note: m.Note) -> None:
@@ -180,7 +185,10 @@ def _notations(note_xml: ET.Element, note: m.Note) -> None:
 
 
 def _attributes(
-    parent: ET.Element, items: list[m.Attribute], header: tuple[int, bool] | None
+    parent: ET.Element,
+    items: list[m.Attribute],
+    header: tuple[int, bool] | None,
+    confidence: bool = False,
 ) -> None:
     xml = _sub(parent, "attributes")
     if header is not None:
@@ -192,6 +200,8 @@ def _attributes(
         time_xml = _sub(xml, "time")
         _sub(time_xml, "beats", time.beats)
         _sub(time_xml, "beat-type", time.beat_type)
+        if confidence and time.confidence is not None:
+            time_xml.append(ET.Comment(f" confidence: {time.confidence:.2f} "))
     if header is not None and header[1]:
         _sub(xml, "staves", 2)
         _sub(xml, "part-symbol", "brace")

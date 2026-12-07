@@ -18,11 +18,16 @@ __all__ = ["TimeSignature", "XmlGeneratorArguments", "generate_xml", "last_time_
 
 class XmlGeneratorArguments:
     def __init__(
-        self, large_page: bool | None = None, metronome: int | None = None, tempo: int | None = None
+        self,
+        large_page: bool | None = None,
+        metronome: int | None = None,
+        tempo: int | None = None,
+        confidence: bool = False,
     ):
         self.large_page = large_page
         self.metronome = metronome
         self.tempo = tempo
+        self.confidence = confidence  # write how sure the reader was as XML comments
 
 
 def generate_xml(
@@ -56,7 +61,7 @@ def generate_xml(
         for complete in PASSES:
             complete(part)
     shorten_measure_rests_in_pickup(parts)
-    root.extend(write_part(part) for part in parts)
+    root.extend(write_part(part, args.confidence) for part in parts)
     return root
 
 

@@ -463,6 +463,12 @@ class EncodedSymbol:
         # The coordinates mapped back to the image which was given to homr as input
         self.image_coordinates: tuple[float, float] | None = None
         self._duration: SymbolDuration | None = None
+        # How sure the reader was of this symbol (0 to 1), None if it wasn't measured
+        self.confidence: float | None = None
+        # Handwriting: whether the picture shows a stem at the head, and whether the head is
+        # filled; None if it wasn't looked at
+        self.stem: bool | None = None
+        self.filled: bool | None = None
 
     def make_duplet(self) -> None:
         """

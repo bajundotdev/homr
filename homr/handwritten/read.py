@@ -12,13 +12,14 @@ import cv2
 from homr import color_adjust
 from homr.debug import Debug
 from homr.handwritten.layout import arrange
-from homr.handwritten.staves import find_staves
+from homr.handwritten.staves import _ink, find_staves
+from homr.handwritten.stems import has_stem, head_filled
 from homr.main import PageReading, ProcessingConfig, replace_extension
 from homr.model import MultiStaff
 from homr.point_mapping import undo_resize
 from homr.resize import resize_image
 from homr.simple_logging import eprint
-from homr.staff_parsing import read_systems
+from homr.staff_parsing import SystemReading, read_systems
 from homr.transformer.configs import Config
 from homr.type_definitions import NDArray
 
@@ -130,4 +131,26 @@ def read_handwritten(
         )
     finally:
         debug.clean_debug_files_from_previous_runs()
+    if readings:
+        gray = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
+        if gray is not None:
+            mark_stems(readings, systems, _ink(gray), original_shape[1] / image.shape[1])
     return PageReading(replace_extension(image_path, ".musicxml"), "", readings)
+
+
+def mark_stems(
+    readings: list[SystemReading], systems: list[MultiStaff], ink: NDArray, scale: float
+) -> None:
+    """
+    Sets stem and filled on every note symbol from the ink around its head. scale takes the
+    staves' unit from the resized picture to the input picture the symbols' coordinates are in.
+    """
+    for reading, system in zip(readings, systems, strict=False):
+        for symbols, staff in zip(reading.staffs, system.staffs, strict=False):
+            unit = staff.average_unit_size * scale
+            for symbol in symbols:
+                if not symbol.rhythm.startswith("note") or symbol.image_coordinates is None:
+                    continue
+                x, y = symbol.image_coordinates
+                symbol.stem = has_stem(ink, x, y, unit)
+                symbol.filled = head_filled(ink, x, y, unit)
