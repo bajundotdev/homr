@@ -3,6 +3,8 @@ Reads a handwritten page: finds the hand-drawn staves, puts them in reading orde
 them to homr's staff reader, the same way read_page does for staves read from a file.
 """
 
+import json
+import os
 from dataclasses import dataclass
 
 import cv2
@@ -19,6 +21,45 @@ from homr.simple_logging import eprint
 from homr.staff_parsing import read_systems
 from homr.transformer.configs import Config
 from homr.type_definitions import NDArray
+
+STOCK_READER = "stock-617"
+READER_FILES = ("encoder.onnx", "decoder.onnx", "encoder_fp16.onnx", "decoder_fp16.onnx")
+
+
+class NoReaderFound(ValueError):
+    def __init__(self, reader_dir: str) -> None:
+        super().__init__("No reader at " + reader_dir)
+
+
+def reader_name(reader_dir: str | None) -> str:
+    """The name in the reader's reader.json (the folder's name when it names none); the stock
+    models when no folder is given. Raises NoReaderFound unless the folder holds the four ONNX
+    files (an fp32 pair for the CPU, an fp16 pair for the GPU) and a readable reader.json,
+    which train.py writes last: a folder without it is a run that didn't finish."""
+    if reader_dir is None:
+        return STOCK_READER
+    for name in (*READER_FILES, "reader.json"):
+        if not os.path.isfile(os.path.join(reader_dir, name)):
+            raise NoReaderFound(reader_dir)
+    try:
+        with open(os.path.join(reader_dir, "reader.json"), encoding="utf-8") as f:
+            info = json.load(f)
+    except (OSError, ValueError) as error:
+        raise NoReaderFound(reader_dir) from error
+    named = info.get("name") if isinstance(info, dict) else None
+    if named:
+        return str(named)
+    return os.path.basename(os.path.abspath(reader_dir))
+
+
+def use_reader(config: Config, reader_dir: str) -> None:
+    """Points homr's transformer at a trained reader: the fp32 pair for the CPU path, the fp16
+    pair for the GPU and CoreML paths, which feed float16 inputs and caches."""
+    paths = config.filepaths
+    paths.encoder_path = os.path.join(reader_dir, "encoder.onnx")
+    paths.decoder_path = os.path.join(reader_dir, "decoder.onnx")
+    paths.encoder_path_fp16 = os.path.join(reader_dir, "encoder_fp16.onnx")
+    paths.decoder_path_fp16 = os.path.join(reader_dir, "decoder_fp16.onnx")
 
 
 class NoStaffFound(ValueError):
@@ -44,16 +85,27 @@ def find_layout(image_path: str) -> tuple[HandwrittenLayout, tuple[int, ...]]:
     image = cv2.imread(image_path)
     if image is None:
         raise ValueError("Failed to read " + image_path)
-    original_shape = image.shape
+    return layout_of(image), image.shape
+
+
+def layout_of(image: NDArray) -> HandwrittenLayout:
+    """
+    The staves of a picture as read from its file, in reading order, on the picture resized
+    to the reader's width; raises NoStaffFound when there are none.
+    """
     image = resize_image(image)
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image  # noqa: PLR2004
     staves = find_staves(gray)
     if not staves:
         raise NoStaffFound()
-    return HandwrittenLayout(image, arrange(staves, gray)), original_shape
+    return HandwrittenLayout(image, arrange(staves, gray))
 
 
-def read_handwritten(image_path: str, config: ProcessingConfig) -> PageReading:
+def read_handwritten(
+    image_path: str, config: ProcessingConfig, reader_dir: str | None = None
+) -> PageReading:
+    if reader_dir is not None:
+        reader_name(reader_dir)  # checks the folder before anything is read
     eprint("Processing handwritten " + image_path)
     layout, original_shape = find_layout(image_path)
     image = layout.image
@@ -66,6 +118,8 @@ def read_handwritten(image_path: str, config: ProcessingConfig) -> PageReading:
         transformer_config = Config()
         transformer_config.use_gpu_inference = config.transformer_use_gpu
         transformer_config.use_coreml_encoder = config.coreml_encoder
+        if reader_dir is not None:
+            use_reader(transformer_config, reader_dir)
         readings = read_systems(
             debug,
             systems,

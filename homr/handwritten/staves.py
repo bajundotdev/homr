@@ -118,29 +118,41 @@ def _join(pieces: list[_Line], width: int, pen: int) -> list[_Line]:
     """Joins pieces of one broken line, end to end, nearest first."""
     lines = sorted(pieces, key=lambda p: p.left)
     longest_gap = _JOIN_GAP * width
-    joined = True
-    while joined:
-        joined = False
-        best: tuple[float, int, int] | None = None
-        for i, a in enumerate(lines):
-            for j, b in enumerate(lines):
-                gap = b.left - a.right
-                if i == j or not -2 * _TRACE_STEP <= gap <= longest_gap:
-                    continue
-                # The line goes on straight or along its slope, whichever fits better: the ends
-                # next to a cut often bend into the edge of the notehead that cut them
-                expected = a.ys[-1] + _slope(a, at_end=True) * max(gap, 0)
-                miss = min(abs(expected - b.ys[0]), abs(a.ys[-1] - b.ys[0]))
-                if miss <= 3 * pen and (best is None or gap + miss < best[0]):
-                    best = (gap + miss, i, j)
-        if best is not None:
-            _, i, j = best
-            a, b = lines[i], lines[j]
-            keep = b.xs > a.right
-            merged = _Line(np.concatenate([a.xs, b.xs[keep]]), np.concatenate([a.ys, b.ys[keep]]))
-            lines = [line for k, line in enumerate(lines) if k not in (i, j)] + [merged]
-            lines.sort(key=lambda p: p.left)
-            joined = True
+    # Per line, in the order of `lines`: its ends and the slope at its end, computed once
+    lefts = np.array([line.left for line in lines], float)
+    rights = np.array([line.right for line in lines], float)
+    first_ys = np.array([line.ys[0] for line in lines], float)
+    last_ys = np.array([line.ys[-1] for line in lines], float)
+    slopes = np.array([_slope(line, at_end=True) for line in lines], float)
+    while len(lines) > 1:
+        gap = lefts[None, :] - rights[:, None]  # gap[i, j]: from the end of i to the start of j
+        # The line goes on straight or along its slope, whichever fits better: the ends
+        # next to a cut often bend into the edge of the notehead that cut them
+        expected = last_ys[:, None] + slopes[:, None] * np.maximum(gap, 0)
+        miss = np.minimum(
+            np.abs(expected - first_ys[None, :]), np.abs(last_ys[:, None] - first_ys[None, :])
+        )
+        fits = (gap >= -2 * _TRACE_STEP) & (gap <= longest_gap) & (miss <= 3 * pen)
+        np.fill_diagonal(fits, False)
+        if not fits.any():
+            break
+        # The smallest gap + miss; argmin takes the first of equals, i.e. the earliest (i, j)
+        i, j = np.unravel_index(np.argmin(np.where(fits, gap + miss, np.inf)), gap.shape)
+        a, b = lines[i], lines[j]
+        keep = b.xs > a.right
+        merged = _Line(np.concatenate([a.xs, b.xs[keep]]), np.concatenate([a.ys, b.ys[keep]]))
+        rest = np.array([k for k in range(len(lines)) if k not in (i, j)], dtype=int)
+        lines = [lines[k] for k in rest]
+        lefts, rights = lefts[rest], rights[rest]
+        first_ys, last_ys, slopes = first_ys[rest], last_ys[rest], slopes[rest]
+        # Where a stable sort of the line list would put the merged line, appended last
+        at = int(np.searchsorted(lefts, merged.left, side="right"))
+        lines.insert(at, merged)
+        lefts = np.insert(lefts, at, merged.left)
+        rights = np.insert(rights, at, merged.right)
+        first_ys = np.insert(first_ys, at, merged.ys[0])
+        last_ys = np.insert(last_ys, at, merged.ys[-1])
+        slopes = np.insert(slopes, at, _slope(merged, at_end=True))
     return lines
 
 

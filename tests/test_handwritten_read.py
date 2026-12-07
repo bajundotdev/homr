@@ -4,14 +4,21 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import cv2
 import numpy as np
 
-from homr.handwritten.read import NoStaffFound, read_handwritten
+from homr.handwritten import read
+from homr.handwritten.read import (
+    READER_FILES,
+    NoReaderFound,
+    NoStaffFound,
+    read_handwritten,
+)
 from homr.main import ProcessingConfig
 from homr.transformer.configs import default_config
-from tests.test_handwritten_staves import draw_hand_staff
+from training.handwritten.hand import draw_hand_staff
 
 UNIT = 20
 WEIGHTS = os.path.exists(default_config.filepaths.encoder_path) and os.path.exists(
@@ -64,6 +71,74 @@ class TestHandwrittenRead(unittest.TestCase):
         self.assertEqual(found["systems"], [[1, 1]])
         self.assertFalse(os.path.exists(os.path.join(self.folder.name, "two.musicxml")))
 
+    def test_missing_reader_is_a_clear_error(self) -> None:
+        path = self._save("page.png", np.full((300, 600), 255, np.uint8))
+        half = os.path.join(self.folder.name, "half")
+        os.mkdir(half)
+        open(os.path.join(half, "encoder.onnx"), "wb").close()
+        for reader in ("/nonexistent", half):
+            result = _cli(path, "--staves-only", "--reader", reader)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("No reader at " + reader, result.stderr)
+
+    def _reader(self, name: str, leave_out: str | None = None) -> str:
+        """A reader folder with the four ONNX files and reader.json, but for leave_out."""
+        reader = os.path.join(self.folder.name, name)
+        os.mkdir(reader)
+        for file in (*READER_FILES, "reader.json"):
+            if file == leave_out:
+                continue
+            with open(os.path.join(reader, file), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"name": "h-test"}) if file == "reader.json" else "")
+        return reader
+
+    def test_reader_name_is_reported(self) -> None:
+        reader = self._reader("reader")
+        self.assertEqual(self._staves_only("--reader", reader)["reader"], "h-test")
+
+    def test_incomplete_reader_is_refused(self) -> None:
+        # train.py writes reader.json last: a folder without it is a run that didn't finish
+        for leave_out in ("reader.json", "encoder_fp16.onnx", "decoder_fp16.onnx"):
+            reader = self._reader("no-" + leave_out, leave_out)
+            with self.assertRaises(NoReaderFound) as raised:
+                read.reader_name(reader)
+            self.assertEqual(str(raised.exception), "No reader at " + reader)
+            with self.assertRaises(NoReaderFound):
+                read_handwritten("unused.png", _config(), reader)
+
+    def test_malformed_reader_json_is_refused(self) -> None:
+        reader = self._reader("broken", "reader.json")
+        with open(os.path.join(reader, "reader.json"), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        with self.assertRaises(NoReaderFound):
+            read.reader_name(reader)
+
+    def test_gpu_path_gets_the_fp16_pair(self) -> None:
+        reader = self._reader("gpu")
+        page = np.full((700, 1200), 255, np.uint8)
+        draw_hand_staff(page, 120, 80, 1120, UNIT, wobble=2, slope=1, rng=np.random.default_rng(7))
+        path = self._save("gpu.png", page)
+        with mock.patch.object(read, "read_systems", return_value=[]) as read_systems:
+            read_handwritten(path, _config(), reader)
+        paths = read_systems.call_args.kwargs["config"].filepaths
+        self.assertEqual(paths.encoder_path, os.path.join(reader, "encoder.onnx"))
+        self.assertEqual(paths.decoder_path, os.path.join(reader, "decoder.onnx"))
+        self.assertEqual(paths.encoder_path_fp16, os.path.join(reader, "encoder_fp16.onnx"))
+        self.assertEqual(paths.decoder_path_fp16, os.path.join(reader, "decoder_fp16.onnx"))
+
+    def test_stock_reader_is_reported(self) -> None:
+        self.assertEqual(self._staves_only()["reader"], "stock-617")
+
+    def _staves_only(self, *extra: str) -> dict:
+        page = np.full((700, 1200), 255, np.uint8)
+        rng = np.random.default_rng(7)
+        draw_hand_staff(page, 120, 80, 1120, UNIT, wobble=2, slope=1, rng=rng)
+        path = self._save("one.png", page)
+        result = _cli(path, "--staves-only", *extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(os.path.join(self.folder.name, "one.staves.json"), encoding="utf-8") as f:
+            return json.load(f)
+
     @unittest.skipUnless(WEIGHTS, "the transformer weights are not downloaded")
     def test_a_drawn_scale_becomes_musicxml(self) -> None:
         import music21  # noqa: PLC0415
@@ -84,5 +159,6 @@ class TestHandwrittenRead(unittest.TestCase):
         result = _cli(path)
         self.assertEqual(result.returncode, 0, result.stderr)
         score = music21.converter.parse(os.path.join(self.folder.name, "scale.musicxml"))
+        assert isinstance(score, music21.stream.Score)  # noqa: S101
         self.assertEqual(len(score.parts), 1)
         self.assertGreaterEqual(len(score.flatten().notes), 6)

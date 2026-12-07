@@ -74,13 +74,13 @@ class DecoderWrapper(torch.nn.Module):
         )
 
 
-def convert_encoder(overwrite: bool) -> str | None:
+def convert_encoder(overwrite: bool, path_out: str | None = None) -> str | None:
     """
-    Converts the encoder to onnx
+    Converts the encoder to onnx, to path_out or else the configured encoder path.
     """
     config = Config()
 
-    path_out = config.filepaths.encoder_path
+    path_out = path_out or config.filepaths.encoder_path
 
     if os.path.exists(path_out) and not overwrite:
         eprint(
@@ -113,20 +113,21 @@ def convert_encoder(overwrite: bool) -> str | None:
         do_constant_folding=True,
         input_names=["input"],
         output_names=["output"],
+        dynamo=False,  # torch >= 2.9 defaults to the dynamo exporter, which writes external data
     )
 
     return path_out
 
 
-def convert_decoder(overwrite: bool) -> str | None:
+def convert_decoder(overwrite: bool, path_out: str | None = None) -> str | None:
     """
-    Converts the decoder to onnx.
+    Converts the decoder to onnx, to path_out or else the configured decoder path.
     """
     config = Config()
     model = get_score_wrapper(config, attn_flash=False)
     model.eval()
 
-    path_out = config.filepaths.decoder_path
+    path_out = path_out or config.filepaths.decoder_path
 
     if os.path.exists(path_out) and not overwrite:
         eprint(

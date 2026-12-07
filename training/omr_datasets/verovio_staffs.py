@@ -8,6 +8,7 @@ import hashlib
 import json
 import random
 import re
+import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -41,7 +42,14 @@ _SVG = "{http://www.w3.org/2000/svg}"
 
 @dataclass
 class VerovioStaff:
-    """A staff in raster pixels: its lines and everything which belongs to it."""
+    """
+    A staff in raster pixels: its lines and everything which belongs to it.
+
+    symbols holds (class, box) for each notehead, rest and clef on the staff, with the box in
+    page pixels as (x0, y0, x1, y1), left and top first. The classes are notehead-full,
+    notehead-half, notehead-whole, rest-1, rest-2, rest-4, rest-8, rest-16, clef-G, clef-F
+    and clef-C.
+    """
 
     left: float
     right: float
@@ -50,6 +58,7 @@ class VerovioStaff:
     top: float
     bottom: float
     staff_space: float
+    symbols: list[tuple[str, tuple[float, float, float, float]]] = field(default_factory=list)
 
     def merge(self, other: "VerovioStaff") -> "VerovioStaff":
         return VerovioStaff(
@@ -60,6 +69,7 @@ class VerovioStaff:
             min(self.top, other.top),
             max(self.bottom, other.bottom),
             self.staff_space,
+            self.symbols + other.symbols,
         )
 
 
@@ -229,9 +239,16 @@ def _misplaced_clefs(staff: ET.Element) -> int:
 
 
 def parse_page(
-    svg: str, page: int, first_measure: int, clef_changes: dict[tuple[int, int], int]
+    svg: str,
+    page: int,
+    first_measure: int,
+    clef_changes: dict[tuple[int, int], int],
+    symbol_kinds: dict[str, str] | None = None,
 ) -> list[VerovioSystem]:
-    """The systems of a page rendered with svgBoundingBoxes, in raster pixels."""
+    """
+    The systems of a page rendered with svgBoundingBoxes, in raster pixels. symbol_kinds maps
+    the id of each note, rest and clef to its class, see symbol_kinds_of_mei.
+    """
     view = re.search(r'class="definition-scale"[^>]*viewBox="0 0 ([\d.]+)', svg)
     margin = re.search(r'class="page-margin" transform="translate\(([\d.-]+), ([\d.-]+)\)', svg)
     if view is None or margin is None:
@@ -260,7 +277,16 @@ def parse_page(
                 for bx, by, _bw, bh in _boxes(staff):
                     content_top = min(content_top, to_px(bx, by)[1])
                     content_bottom = max(content_bottom, to_px(bx, by + bh)[1])
-                box = VerovioStaff(x0, x1, y0, y1, content_top, content_bottom, (y1 - y0) / 4)
+                box = VerovioStaff(
+                    x0,
+                    x1,
+                    y0,
+                    y1,
+                    content_top,
+                    content_bottom,
+                    (y1 - y0) / 4,
+                    _symbols(staff, symbol_kinds or {}, to_px),
+                )
                 staffs[n] = staffs[n].merge(box) if n in staffs else box
                 if _misplaced_clefs(staff) > clef_changes.get((measure_index, n), 0):
                     misplaced.add(n)
@@ -270,6 +296,99 @@ def parse_page(
             VerovioSystem(page, len(measures), [staffs[n] for n in sorted(staffs)], misplaced)
         )
     return systems
+
+
+_NOTEHEAD_BY_DURATION = {
+    "1": "notehead-whole",
+    "2": "notehead-half",
+    **dict.fromkeys(("4", "8", "16", "32", "64", "128"), "notehead-full"),
+}
+_REST_DURATIONS = {"1", "2", "4", "8", "16"}
+# SMuFL code points of the G, C and F clefs, with their octave variants
+_CLEF_GLYPHS = [(0xE050, 0xE059, "clef-G"), (0xE05C, 0xE061, "clef-C"), (0xE062, 0xE068, "clef-F")]
+_MEI = "{http://www.music-encoding.org/ns/mei}"
+
+
+def symbol_kinds_of_mei(mei: str) -> dict[str, str]:
+    """
+    The class of each note and rest of the MEI which Verovio keeps, by element id. Notes of a
+    chord take the duration of the chord. Elements without a supported class are left out.
+    Clefs aren't here, the clef of a staff definition has another id in the SVG, they are told
+    apart by their glyph.
+    """
+    root = ET.fromstring(mei)  # noqa: S314
+    parents = {child: parent for parent in root.iter() for child in parent}
+    xml_id = "{http://www.w3.org/XML/1998/namespace}id"
+    result: dict[str, str] = {}
+    for element in root.iter():
+        name = element.tag.removeprefix(_MEI)
+        element_id = element.get(xml_id)
+        if element_id is None:
+            continue
+        if name not in ("note", "rest"):
+            continue
+        duration = element.get("dur")
+        if duration is None and element in parents and parents[element].tag == _MEI + "chord":
+            duration = parents[element].get("dur")
+        if duration is None:
+            continue
+        if name == "note":
+            if duration in _NOTEHEAD_BY_DURATION:
+                result[element_id] = _NOTEHEAD_BY_DURATION[duration]
+        elif duration in _REST_DURATIONS:
+            result[element_id] = "rest-" + duration
+    return result
+
+
+def _clef_class(group: ET.Element) -> str | None:
+    """clef-G, clef-F or clef-C from the SMuFL code point of the glyph, None for other clefs."""
+    for use in group.iter(_SVG + "use"):
+        match = re.search(r"#E([0-9A-F]{3})-", use.get("{http://www.w3.org/1999/xlink}href", ""))
+        if match is None:
+            return None
+        code = int(match.group(1), 16) + 0xE000
+        for first, last, kind in _CLEF_GLYPHS:
+            if first <= code <= last:
+                return kind
+        return None
+    return None
+
+
+def _own_box(element: ET.Element) -> tuple[float, float, float, float] | None:
+    """The element's own bounding box (x, y, width, height), not the one of its children."""
+    for child in element:
+        if child.tag == _SVG + "g" and "bounding-box" in (child.get("class") or ""):
+            rect = child.find(_SVG + "rect")
+            if rect is not None:
+                return (
+                    float(rect.get("x", 0)),
+                    float(rect.get("y", 0)),
+                    float(rect.get("width", 0)),
+                    float(rect.get("height", 0)),
+                )
+    return None
+
+
+def _symbols(
+    staff: ET.Element,
+    kinds: dict[str, str],
+    to_px: Callable[[float, float], tuple[float, float]],
+) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """Noteheads, rests and clefs of the staff as (class, (x0, y0, x1, y1)) in raster pixels."""
+    result = []
+    for group in staff.iter(_SVG + "g"):
+        if _class(group) not in ("note", "rest", "clef"):
+            continue
+        kind = _clef_class(group) if _class(group) == "clef" else kinds.get(group.get("id", ""))
+        if kind is None:
+            continue
+        box = _own_box(group)
+        if box is None or box[2] <= 0 or box[3] <= 0:
+            continue
+        x0, y0 = to_px(box[0], box[1])
+        x1, y1 = to_px(box[0] + box[2], box[1] + box[3])
+        result.append((kind, (x0, y0, x1, y1)))
+    return result
 
 
 def _distance_to_lines(staff: VerovioStaff, y: float) -> float:
@@ -304,7 +423,13 @@ class VerovioScore:
     systems: list[VerovioSystem]
 
 
-def render(musicxml_file: str, name: str) -> VerovioScore:
+def render(
+    musicxml_file: str, name: str, font: str | None = None, options: dict | None = None
+) -> VerovioScore:
+    """
+    Engraves the file, in the given Verovio font or in a random one for the name. options are
+    further Verovio options, which override the defaults here.
+    """
     import verovio  # noqa: PLC0415 - only the dataset conversion needs it
 
     root = ET.parse(musicxml_file).getroot()  # noqa: S314
@@ -317,20 +442,22 @@ def render(musicxml_file: str, name: str) -> VerovioScore:
             "pageWidth": 2100,
             "pageHeight": 2970,
             "scale": rng.choice(SCALES),
-            "font": rng.choice(FONTS),
+            "font": rng.choice(FONTS) if font is None else font,
             "header": "none",
             "footer": "none",
             "svgBoundingBoxes": True,
+            **(options or {}),
         }
     )
     if not toolkit.loadData(ET.tostring(root, encoding="unicode")):
         raise ValueError("Verovio failed to load " + musicxml_file)
+    kinds = symbol_kinds_of_mei(toolkit.getMEI())
     pages: list[str] = []
     systems: list[VerovioSystem] = []
     for page in range(1, toolkit.getPageCount() + 1):
         svg = toolkit.renderToSVG(page)
         first_measure = sum(s.bars for s in systems)
-        systems.extend(parse_page(svg, page, first_measure, clef_changes))
+        systems.extend(parse_page(svg, page, first_measure, clef_changes, kinds))
         pages.append(svg)
     return VerovioScore(pages, systems)
 
@@ -346,10 +473,12 @@ def split_into_staffs(  # noqa: PLR0913
     parts: set[int],
     just_token_files: bool,
     flat_folder: str,
+    font: str | None = None,
+    options: dict | None = None,
 ) -> list[tuple[int, str, str, list[EncodedSymbol]]]:
     """
-    (part, image, token file, symbols) of the staves of the given parts, rendered by Verovio.
-    Empty if the Verovio layout doesn't match the voices.
+    (part, image, token file, symbols) of the staves of the given parts, rendered by Verovio
+    with the given further options. Empty if the Verovio layout doesn't match the voices.
     """
     from training.omr_datasets.convert_lieder import (  # noqa: PLC0415 - circular import
         MeasureCutter,
@@ -357,7 +486,7 @@ def split_into_staffs(  # noqa: PLR0913
     )
 
     name = Path(musicxml_file).stem
-    score = render(musicxml_file, name)
+    score = render(musicxml_file, name, font, options)
     if sum(s.bars for s in score.systems) != len(voices[0]):
         eprint(musicxml_file, "INFO: Verovio drew a different number of bars, using MuseScore")
         return []
@@ -406,11 +535,18 @@ def split_into_staffs(  # noqa: PLR0913
 
 
 def _rasterize(svg: str, png_file: str) -> str:
-    subprocess.run(  # noqa: S603
-        ["rsvg-convert", "-b", "white", "-w", str(RASTER_WIDTH), "-o", png_file],  # noqa: S607
-        input=svg.encode("utf-8"),
-        check=True,
-    )
+    if shutil.which("rsvg-convert") is None:
+        import cairosvg  # noqa: PLC0415 - only needed where rsvg-convert is missing
+
+        cairosvg.svg2png(
+            bytestring=svg.encode("utf-8"),
+            write_to=png_file,
+            output_width=RASTER_WIDTH,
+            background_color="white",
+        )
+        return png_file
+    command = ["rsvg-convert", "-b", "white", "-w", str(RASTER_WIDTH), "-o", png_file]
+    subprocess.run(command, input=svg.encode("utf-8"), check=True)  # noqa: S603
     return png_file
 
 
@@ -429,5 +565,9 @@ def _write_crop(page_png: str, staff: VerovioStaff, image_file: str) -> None:
         "stems": [staff.top - y_min, staff.bottom - y_min],
         "lines": [staff.line_top - y_min, staff.line_bottom - y_min],
         "staff_space": staff.staff_space,
+        "symbols": [
+            [kind, [x0 - x_min, y0 - y_min, x1 - x_min, y1 - y_min]]
+            for kind, (x0, y0, x1, y1) in staff.symbols
+        ],
     }
     Path(crop_info_path(image_file)).write_text(json.dumps(crop_info))
